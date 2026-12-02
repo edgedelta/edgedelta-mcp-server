@@ -8,7 +8,8 @@ import (
 )
 
 // TestEveryToolDeclaresAnOutputSchema keeps new tools from going without one: tools/list must give each tool's
-// outputSchema, an object schema, so clients can type its structuredContent.
+// outputSchema, an object schema, so clients can type its structuredContent. The MCP TypeScript SDK rejects the
+// whole tools/list when a property schema isn't a JSON object, such as the boolean schema true.
 func TestEveryToolDeclaresAnOutputSchema(t *testing.T) {
 	s, _ := newMCPServer(defaultServerConfig, tools.NewHTTPClient("http://unused", "X-ED-API-Token"))
 	listed := s.ListTools()
@@ -35,6 +36,11 @@ func TestEveryToolDeclaresAnOutputSchema(t *testing.T) {
 		}
 		if tool.OutputSchema.Type != "object" || len(tool.OutputSchema.Properties) == 0 {
 			t.Errorf("%s outputSchema is not an object schema with properties", name)
+		}
+		for p, ps := range tool.OutputSchema.Properties {
+			if _, ok := ps.(map[string]any); !ok {
+				t.Errorf("%s: outputSchema property %s: got: %v, want: an object schema", name, p, ps)
+			}
 		}
 	}
 	t.Logf("%d tools, each with an outputSchema", len(listed))

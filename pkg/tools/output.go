@@ -16,10 +16,11 @@ func doc(name, description string) propertyDoc { return propertyDoc{name, descri
 
 // outputSchemaFor derives the JSON Schema of T, the type a tool's handler marshals its result from. Field
 // descriptions come from jsonschema struct tags, and docs override those of top-level properties. A
-// json.RawMessage, which passes the Edge Delta API's response through, may be any JSON value.
+// json.RawMessage, which passes the Edge Delta API's response through, may be any JSON value. Its schema has a
+// description because an empty one marshals to true, which the MCP TypeScript SDK rejects as a property schema.
 func outputSchemaFor[T any](docs ...propertyDoc) (json.RawMessage, error) {
 	s, err := jsonschema.For[T](&jsonschema.ForOptions{
-		TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {}},
+		TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {Description: "Any JSON value."}},
 	})
 	if err != nil {
 		return nil, err
