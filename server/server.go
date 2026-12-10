@@ -125,6 +125,7 @@ func AddCustomTools(s *server.MCPServer, client tools.Client) {
 
 	// Search tools
 	s.AddTool(tools.GetLogSearchTool(client))
+	s.AddTool(tools.GetArchiveLogSearchTool(client))
 	s.AddTool(tools.GetTraceTimelineTool(client))
 	s.AddTool(tools.GetMetricSearchTool(client))
 	s.AddTool(tools.GetEventSearchTool(client))
