@@ -32,8 +32,8 @@ const (
 )
 
 const (
-	// archiveSearchTimeout sits above the admin's 115s deadline so its typed 504 arrives first.
-	archiveSearchTimeout = 118 * time.Second
+	// archiveSearchTimeout sits above the admin's 55s deadline and under the caller's 60s, so the typed 504 arrives first.
+	archiveSearchTimeout = 58 * time.Second
 
 	archiveMaxTags      = 10
 	archiveDefaultLimit = 20
