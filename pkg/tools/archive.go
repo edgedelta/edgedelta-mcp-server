@@ -20,15 +20,11 @@ import (
 // ArchiveLogSearchToolName is the name of the archived log search tool.
 const ArchiveLogSearchToolName = "get_archive_log_search"
 
-// Archive search outcomes, one per call, in structuredContent.outcome.
+// Archive search outcomes of a successful call, in structuredContent.outcome; errors carry only text.
 const (
-	ArchiveOutcomeOK                = "ok"
-	ArchiveOutcomeNoMatch           = "no_match"
-	ArchiveOutcomeIncomplete        = "incomplete"
-	ArchiveOutcomeUnknownSource     = "unknown_source"
-	ArchiveOutcomeBusyOrUnavailable = "busy_or_unavailable"
-	ArchiveOutcomeRejected          = "rejected"
-	ArchiveOutcomeOther             = "other"
+	ArchiveOutcomeOK         = "ok"
+	ArchiveOutcomeNoMatch    = "no_match"
+	ArchiveOutcomeIncomplete = "incomplete"
 )
 
 const (
@@ -71,19 +67,6 @@ Archive rules:
 - limit: default 20, max 1000. order: desc (default) or asc
 
 Only a result that says "No matching logs" establishes absence, and only for that exact query; an incomplete, busy or unavailable result never does. Confirm absence from a field-filtered query with bare words or a broader query.`
-
-// archiveCodeOutcomes maps the endpoint's error codes; an unknown code is other.
-var archiveCodeOutcomes = map[string]string{
-	"unknown_source":       ArchiveOutcomeUnknownSource,
-	"busy":                 ArchiveOutcomeBusyOrUnavailable,
-	"budget_exhausted":     ArchiveOutcomeBusyOrUnavailable,
-	"timeout":              ArchiveOutcomeBusyOrUnavailable,
-	"missing_source":       ArchiveOutcomeRejected,
-	"invalid_argument":     ArchiveOutcomeRejected,
-	"invalid_query":        ArchiveOutcomeRejected,
-	"unsupported_query":    ArchiveOutcomeRejected,
-	"unsupported_datatype": ArchiveOutcomeRejected,
-}
 
 type archiveRequest struct {
 	tags, skipped []string
@@ -137,15 +120,11 @@ type archiveResponse struct {
 
 // archiveOutputSchema leaves additional properties open because structuredContent passes the endpoint's JSON through.
 const archiveOutputSchema = `{"type":"object","required":["outcome"],"properties":{
-"outcome":{"type":"string","enum":["ok","no_match","incomplete","unknown_source","busy_or_unavailable","rejected","other"],"description":"Only no_match establishes absence, and only for that exact query."},
+"outcome":{"type":"string","enum":["ok","no_match","incomplete"],"description":"Only no_match establishes absence, and only for that exact query."},
 "items":{"type":"array","description":"Rows: timestamp, severity_text, body, resource, attributes, trace_id."},
 "stats":{"type":"object","description":"complete, absence_established, matched, matched_exact, unsearched windows and unlanded_tags."},
 "sources":{"type":"array","description":"The conf and tag pairs searched."},
-"skipped_tags":{"type":"array","items":{"type":"string"},"description":"Tags over the per-search cap, not searched."},
-"code":{"description":"The endpoint's error code."},
-"next_step":{"description":"What to do after an error."},
-"message":{"description":"The endpoint's message."},
-"body":{"description":"An error body that was not a JSON object."}}}`
+"skipped_tags":{"type":"array","items":{"type":"string"},"description":"Tags over the per-search cap, not searched."}}}`
 
 // GetArchiveLogSearchTool creates a tool to search archived raw logs.
 func GetArchiveLogSearchTool(client Client) (mcp.Tool, server.ToolHandlerFunc) {
@@ -232,14 +211,14 @@ func GetArchiveLogSearchTool(client Client) (mcp.Tool, server.ToolHandlerFunc) {
 
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			return archiveFailure(ArchiveOutcomeBusyOrUnavailable, nil, fmt.Sprintf("failed to search archived logs: %v; %s", err, archiveNoAbsence)), nil
+			return mcp.NewToolResultError(fmt.Sprintf("failed to search archived logs: %v; %s", err, archiveNoAbsence)), nil
 		}
 		body, err := io.ReadAll(resp.Body)
 		if cerr := resp.Body.Close(); err == nil {
 			err = cerr
 		}
 		if err != nil {
-			return archiveFailure(ArchiveOutcomeBusyOrUnavailable, nil, fmt.Sprintf("failed to read archived log search response: %v; %s", err, archiveNoAbsence)), nil
+			return mcp.NewToolResultError(fmt.Sprintf("failed to read archived log search response: %v; %s", err, archiveNoAbsence)), nil
 		}
 		if resp.StatusCode != http.StatusOK {
 			return archiveHTTPFailure(resp.StatusCode, body), nil
@@ -351,25 +330,18 @@ func archiveRejected(e *archiveError) *mcp.CallToolResult {
 	if e.NextStep != "" {
 		text += " Next step: " + e.NextStep + "."
 	}
-	return archiveFailure(ArchiveOutcomeRejected, e, text+" Do not conclude absence of logs.")
+	return mcp.NewToolResultError(text + " Do not conclude absence of logs.")
 }
 
 // archiveHTTPFailure keeps get_log_search's error text, followed by what the caller should do next.
 func archiveHTTPFailure(status int, body []byte) *mcp.CallToolResult {
 	// The endpoint answers 404 only when the org's archive search flag is off.
 	if status == http.StatusNotFound {
-		return archiveFailure(ArchiveOutcomeRejected, body, "archive search is not enabled for this organization")
+		return mcp.NewToolResultError("archive search is not enabled for this organization")
 	}
 	var e archiveError
 	if err := json.Unmarshal(body, &e); err != nil {
 		e = archiveError{}
-	}
-	outcome, ok := archiveCodeOutcomes[e.Code]
-	switch {
-	case !ok && status >= http.StatusInternalServerError:
-		outcome = ArchiveOutcomeBusyOrUnavailable
-	case !ok:
-		outcome = ArchiveOutcomeOther
 	}
 
 	var hint string
@@ -382,35 +354,7 @@ func archiveHTTPFailure(status int, body []byte) *mcp.CallToolResult {
 		hint = "Do not conclude absence of logs."
 	}
 	text := fmt.Sprintf("failed to search archived logs, status code %d: %s\n%s", status, strings.TrimSpace(string(body)), hint)
-	return archiveFailure(outcome, body, text)
-}
-
-// archiveFailure is an isError result whose structuredContent carries the outcome and the endpoint's error body.
-func archiveFailure(outcome string, body any, text string) *mcp.CallToolResult {
-	r := mcp.NewToolResultError(text)
-	r.StructuredContent = archiveStructured(outcome, body)
-	return r
-}
-
-// archiveStructured merges outcome into the endpoint's JSON object; a body that isn't one is kept under body.
-func archiveStructured(outcome string, body any) map[string]any {
-	m := map[string]any{}
-	switch b := body.(type) {
-	case []byte:
-		if err := json.Unmarshal(b, &m); err != nil || m == nil {
-			m = map[string]any{}
-			if s := strings.TrimSpace(string(b)); s != "" {
-				m["body"] = s
-			}
-		}
-	case *archiveError:
-		m["code"], m["message"] = b.Code, b.Message
-		if b.NextStep != "" {
-			m["next_step"] = b.NextStep
-		}
-	}
-	m["outcome"] = outcome
-	return m
+	return mcp.NewToolResultError(text)
 }
 
 func archiveSuccess(req archiveRequest, body []byte) *mcp.CallToolResult {
@@ -418,8 +362,10 @@ func archiveSuccess(req archiveRequest, body []byte) *mcp.CallToolResult {
 	var probe struct {
 		Items json.RawMessage `json:"items"`
 	}
-	if json.Unmarshal(body, &probe) != nil || len(probe.Items) == 0 || probe.Items[0] != '[' || json.Unmarshal(body, &resp) != nil {
-		return archiveFailure(ArchiveOutcomeOther, body, "failed to search archived logs: the response was unreadable; "+archiveNoAbsence)
+	// sc passes the endpoint's JSON through, with outcome added.
+	sc := map[string]any{}
+	if json.Unmarshal(body, &probe) != nil || len(probe.Items) == 0 || probe.Items[0] != '[' || json.Unmarshal(body, &resp) != nil || json.Unmarshal(body, &sc) != nil {
+		return mcp.NewToolResultError("failed to search archived logs: the response was unreadable; " + archiveNoAbsence)
 	}
 
 	outcome := ArchiveOutcomeOK
@@ -432,7 +378,7 @@ func archiveSuccess(req archiveRequest, body []byte) *mcp.CallToolResult {
 	case len(resp.Items) == 0:
 		outcome = ArchiveOutcomeNoMatch
 	}
-	sc := archiveStructured(outcome, body)
+	sc["outcome"] = outcome
 	if len(req.skipped) > 0 {
 		sc["skipped_tags"] = req.skipped
 	}

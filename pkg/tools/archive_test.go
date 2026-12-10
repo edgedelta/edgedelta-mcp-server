@@ -31,7 +31,7 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 	const partialBody = `{"items":[],"stats":{"complete":false,"absence_established":false,"matched":0,"matched_exact":false,"unsearched":[{"from":"2026-12-10T10:20:00Z","to":"2026-12-10T10:30:00Z"}]},"sources":[{"conf":"c1","tag":"prod"}],"message":"at least 0 matches"}`
 	longText, longAttr := strings.Repeat("b", 5000), strings.Repeat("a", 1000)
 	longBody := `{"items":[{"timestamp":"2026-12-10T10:00:00Z","severity_text":"INFO","body":"` + longText + `","resource":{},"attributes":{"k":"` + longAttr + `"}}],"stats":{"complete":true,"matched":1,"matched_exact":true},"sources":[]}`
-	// Error and success structuredContent both pass the endpoint's keys through, so the schema must stay open.
+	// Success structuredContent passes the endpoint's keys through, so the schema must stay open.
 	var schema struct {
 		Required   []string `json:"required"`
 		Additional *bool    `json:"additionalProperties"`
@@ -135,13 +135,12 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			notText:     []string{"No matching logs"},
 		},
 		{
-			desc:        "an unreadable 200 is other",
+			desc:        "an unreadable 200 is a text error",
 			args:        args(nil),
 			status:      http.StatusOK,
 			body:        `{"nope":1}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeOther,
 			wantText:    []string{"unreadable"},
 		},
 		{
@@ -151,7 +150,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"code":"unknown_source","message":"no pipeline has tag: prod","next_step":"pass the ed.tag of the alert or resource"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeUnknownSource,
 			wantText:    []string{`failed to search archived logs, status code 400: {"code":"unknown_source"`, "Next step: pass the ed.tag"},
 		},
 		{
@@ -161,7 +159,7 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"code":"invalid_query","message":"bad cql","next_step":"fix the CQL query"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
+			wantText:    []string{"status code 400", "Next step: fix the CQL query. Do not conclude absence of logs."},
 		},
 		{
 			desc:        "busy",
@@ -170,7 +168,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"code":"busy","message":"archive search is busy"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeBusyOrUnavailable,
 			wantText:    []string{"Retry in a few seconds", archiveNoAbsence},
 		},
 		{
@@ -180,7 +177,7 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"code":"budget_exhausted","message":"log search unavailable"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeBusyOrUnavailable,
+			wantText:    []string{"status code 429", "log search unavailable", "Do not conclude absence of logs."},
 		},
 		{
 			desc:        "flag off 404 is not enabled",
@@ -189,7 +186,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"error":"not found"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"archive search is not enabled for this organization"},
 			notText:     []string{"status code"},
 		},
@@ -200,7 +196,7 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `{"code":"timeout","message":"archive search timed out"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeBusyOrUnavailable,
+			wantText:    []string{"status code 504", "Do not conclude absence of logs."},
 		},
 		{
 			desc:        "untyped 500",
@@ -209,16 +205,16 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			body:        `oops`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeBusyOrUnavailable,
+			wantText:    []string{"status code 500: oops"},
 		},
 		{
-			desc:        "unknown 4xx code is other",
+			desc:        "unknown 4xx code keeps the body",
 			args:        args(nil),
 			status:      http.StatusConflict,
 			body:        `{"code":"whatever","message":"x"}`,
 			wantCalled:  true,
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeOther,
+			wantText:    []string{`status code 409: {"code":"whatever","message":"x"}`},
 		},
 		{
 			desc:         "missing thread_id still calls without the header",
@@ -233,7 +229,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			desc:        "missing tags make no call",
 			args:        args(map[string]any{"tags": []any{" ", ","}}),
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"missing_source: tags is required"},
 		},
 		{
@@ -269,14 +264,12 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			desc:        "neither lookback nor from/to makes no call",
 			args:        args(map[string]any{"from": nil, "to": nil}),
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"either provide from/to or just lookback"},
 		},
 		{
 			desc:        "from without to makes no call",
 			args:        args(map[string]any{"to": nil}),
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"either provide from/to or just lookback"},
 		},
 		{
@@ -287,14 +280,12 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			wantCalled:  true,
 			wantQuery:   url.Values{"datatype": {"logs"}, "tags": {"prod"}, "lookback": {"2h"}, "limit": {"20"}, "order": {"desc"}},
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"window must be at most 1h0m0s"},
 		},
 		{
 			desc:        "limit over max",
 			args:        args(map[string]any{"limit": 1001.0}),
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"limit must be between 1 and 1000"},
 		},
 		{
@@ -320,7 +311,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			desc:        "bad order",
 			args:        args(map[string]any{"order": "newest"}),
 			wantIsError: true,
-			wantOutcome: ArchiveOutcomeRejected,
 			wantText:    []string{"order must be asc or desc"},
 		},
 	}
@@ -371,15 +361,18 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 		if res.IsError != tc.wantIsError {
 			t.Errorf("%s: isError: got: %v, want: %v", tc.desc, res.IsError, tc.wantIsError)
 		}
+		if tc.wantIsError && res.StructuredContent != nil {
+			t.Errorf("%s: structuredContent: got: %v, want: nil", tc.desc, res.StructuredContent)
+		}
 		sc, ok := res.StructuredContent.(map[string]any)
-		if !ok {
+		if !ok && !tc.wantIsError {
 			t.Errorf("%s: structuredContent: got: %T, want: map", tc.desc, res.StructuredContent)
 			continue
 		}
-		if o, ok := sc["outcome"].(string); !ok || !outcomes[o] {
+		if o, ok := sc["outcome"].(string); !tc.wantIsError && (!ok || !outcomes[o]) {
 			t.Errorf("%s: outcome: got: %v, want: one of the outputSchema enum", tc.desc, sc["outcome"])
 		}
-		if sc["outcome"] != tc.wantOutcome {
+		if o, _ := sc["outcome"].(string); o != tc.wantOutcome {
 			t.Errorf("%s: outcome: got: %v, want: %v", tc.desc, sc["outcome"], tc.wantOutcome)
 		}
 		if tc.wantSkipped != nil {
@@ -397,23 +390,6 @@ func TestGetArchiveLogSearchTool(t *testing.T) {
 			if strings.Contains(text, n) {
 				t.Errorf("%s: text: got: %q, want it without: %q", tc.desc, text, n)
 			}
-		}
-	}
-}
-
-func TestArchiveStructuredKeepsEndpointJSON(t *testing.T) {
-	tests := []struct {
-		desc string
-		body []byte
-		want map[string]any
-	}{
-		{desc: "object", body: []byte(`{"items":[],"message":"m"}`), want: map[string]any{"outcome": "ok", "items": []any{}, "message": "m"}},
-		{desc: "not json", body: []byte("bad gateway\n"), want: map[string]any{"outcome": "ok", "body": "bad gateway"}},
-		{desc: "empty", body: nil, want: map[string]any{"outcome": "ok"}},
-	}
-	for _, tc := range tests {
-		if diff := cmp.Diff(tc.want, archiveStructured("ok", tc.body)); diff != "" {
-			t.Errorf("%s: structured mismatch: (-want, +got): %v", tc.desc, diff)
 		}
 	}
 }
