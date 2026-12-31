@@ -6,7 +6,7 @@ toolchain go1.23.8
 
 require (
 	github.com/google/go-cmp v0.7.0
-	github.com/google/jsonschema-go v0.4.2
+	github.com/google/jsonschema-go v0.4.4
 	github.com/gorilla/mux v1.8.0
 	github.com/mark3labs/mcp-go v0.48.0
 	github.com/spf13/cobra v1.10.1
